@@ -1,72 +1,268 @@
-Maritime Navigation Decision Support System (KG + Multi-Objective MILP)A decoupled Knowledge Graph (Neo4j AuraDB) and Operations Research (NetworkX + Google OR-Tools) decision support architecture for multi-objective maritime voyage planning, regulatory compliance reasoning, variable-speed slow steaming, bunkering optimization, and dynamic disruption resilience.1. Theoretical Foundation & Methodology AlignmentThis project operationalizes the Knowledge-Based Paradigm (KBP) and hybrid co-execution architecture established by Deryck, Mitsikas, Almpani, Stefaneas, Frangos, Ouranos, Boley, and Vennekens in "Aligning, Interoperating, and Co-executing Air Traffic Control Rules Across PSOA RuleML and IDP". Under the KBP, declarative domain knowledge an sich is strictly separated from the inference tasks (deduction, propagation, validation, and optimization) executed over it, enabling high maintainability and zero-code adaptability across unforeseen operational scenarios.   In their Air Traffic Control (ATC) benchmark, Deryck et al. demonstrated that no single formalism dominates every reasoning task: IDP enforces strong vocabulary typing, ontology-level validation, and constraint-based optimization (such as minimizing total wake-turbulence separation across aircraft landing queues), whereas PSOA RuleML supports graph-oriented perspectival modeling and decimal-preserving numerical computations. Furthermore, formalizing regulations across complementary systems exposed both inconsistencies (e.g., overlapping RECAT wake-turbulence categories D and F) and incompleteness (e.g., the 41,000 lb MTOW boundary gap detected via witness cases in PSOA and closed-world definitions in IDP).   This repository realizes the future-work architecture proposed in Deryck et al.—connecting a graph-based Knowledge Base and an external constraint/optimization solver via an API—applied to multi-objective maritime routing:KBP / ATC Concept (Deryck et al.)Role in the Reference StudyRealization in This Maritime DSSThree-Part KB SeparationSeparates Vocabulary (ontology), Theory (rules/constraints), and Structure (instance facts) in IDP.Separates TBox (schema.cypher: 42 constraints, 6 indexes), ABox (populate_*.cypher: 40 nodes, 80 relationships), and Rule/Query Layer (run_competency_queries.py, validate_graph.py).Graph & Perspectival RepresentationUses PSOA RuleML framepoints and dependent slots (+>) to disambiguate context-dependent attributes across jurisdictions (ICAO vs. FAA).Models multi-context maritime relations as directed Neo4j property edges (SUBJECT_TO.exemption_status, CROSSES.exposure_ratio, MITIGATES.mitigation_level, CONTAINS_LEG.recommended_speed_kn).Decimal-Preserving Arithmetic + Constraint Optimization Co-ExecutionDelegates floating-point math to PSOA and landing-sequence minimization (reducing separation from 11 NM to 9 NM) to IDP.Delegates floating-point propulsion physics (cubic fuel law, weather multipliers) and exact optimization to Python (NetworkX Pareto dominance + OR-Tools SCIP/CBC MILP) over Neo4j Bolt API.Consistency & Completeness AuditingDistinguishes logical contradictions (overlapping categories) from open-world gaps (boundary incompleteness / missing data) via witness queries and closed-world checks.Implements a 6-check QA validator (validate_graph.py) that strictly separates hard integrity errors (must equal 0) from documented epistemic gaps (4 transparent open-world gaps).Decoupled ExtensibilityIncorporates new regulations or operational changes directly in the KB without rewriting inference algorithms.Validated via simulate_disruptions.py: mutating live Neo4j facts (bans, weather, port outages, retrofits) dynamically reshapes MILP routes and speeds with zero solver code changes.   2. System ArchitectureThe platform follows a four-stage closed-loop pipeline linking Neo4j AuraDB (5.27) with Python OR solvers:Plaintext+-------------------------------------------------------------------------+
-|                    NEO4J AURADB KNOWLEDGE GRAPH                         |
-|  40 Nodes | 80 Relationships | 42 Schema Constraints | 6 Range Indexes  |
-|  Provenance-Tagged: canonical | simulated | mixed | derived             |
-+------------------------------------+------------------------------------+
-                                     |  (1) Live Extraction (Bolt API)
-                                     v
-+-------------------------------------------------------------------------+
-|              STAGE 1 & 2: KG-DRIVEN FEASIBILITY PRUNING                 |
-|  Prunes infeasible ports (draft) & legs (mode, bans, missing gear)      |
-|  per vessel BEFORE building OR variables -> Auditable Pruning Log       |
-+------------------------------------+------------------------------------+
-                                     |  (2) Pruned MultiDiGraph
-                                     v
-+-------------------------------------------------------------------------+
-|             STAGE 3: MULTI-OBJECTIVE OPTIMIZATION ENGINES               |
-|  • optimize_voyage.py : 5-Objective Pareto Dominance & Stakeholder MCDM |
-|  • optimize_milp.py   : Exact OR-Tools MILP (Cubic Fuel Law, Variable   |
-|                         Speed 10–28 kn, Tank Inventory, Bunkering,      |
-|                         Symbolic Equipment Acquisition)                 |
-+------------------------------------+------------------------------------+
-                                     |  (3) Derived Plans & Visuals
-                                     v
-+-------------------------------------------------------------------------+
-|         STAGE 4: ANALYTICS, CLOSED-LOOP WRITE-BACK & RESILIENCE         |
-|  • export_and_writeback.py : Matplotlib Figures, CSV/JSON, MERGE        |
-|                              derived Routes back into Neo4j             |
-|  • simulate_disruptions.py : Live What-If Shocks + Guaranteed Rollback  |
-+-------------------------------------------------------------------------+
-3. Knowledge Graph Ontology & Provenance Model4-Layer Operational Taxonomy (9 Entity Classes, 12 Relationship Types)LayerEntity LabelsApproved Outgoing / Incident Relationships1. Mobile AssetShipHAS_EQUIPMENT, SUBJECT_TO2. Spatial & NetworkPort, Route, Leg, WeatherZoneDEPARTS_FROM, ARRIVES_AT, CONTAINS_LEG, CROSSES, PROVIDES, HAS_HAZARD3. Capability & EnablersEquipment, ServiceENABLES, MITIGATES4. Normative & RiskRegulation, NavigationHazardAPPLIES_TO, REQUIRESSchema Enforcement & Provenance HygieneStrong TBox Typing (schema.cypher): Enforces 42 Neo4j constraints (primary key uniqueness, IS NOT NULL existence checks, and strict property type constraints across STRING, FLOAT, INTEGER, BOOLEAN, and LIST<STRING>) plus 6 range indexes on high-selectivity operational filters (Ship.draft, Port.max_draft, Leg.required_navigation_mode, etc.).Epistemic Provenance (data_origin): Every node carries a validated data_origin attribute (canonical, simulated, mixed, derived, or unknown) to maintain rigorous epistemic boundaries between domain lore, simulated OR parameters, and solver-computed artifacts written back to the graph.Verified Live Graph InventoryTotal Nodes: 40 (31 core prototype + 7 multi-corridor OR expansion + 2 MILP-derived routes).Total Relationships: 80 (55 core + 15 expansion + 10 MILP write-back links) with 0 isolated nodes.4. Reasoning, Competency Questions & Validation QASix Executable Competency Questions (run_competency_queries.py)CQ1 — Physical Draft Feasibility: Evaluates ship.draft <= port.max_draft, flagging Marine Battleship (7.2 m) as BLOCKED_DRAFT at Alabasta (6.5 m).CQ2 — Navigation Mode & Hazard Mitigation: Restricts Puffing Tom to sea_rail legs and verifies partial fog mitigation (High-Intensity Fog Beacon) on Thousand Sunny vs. unmitigated exposure on Marine Battleship.CQ3 — Hard Equipment Mandate Audit: Evaluates compliance with REG_COATING_FMI_01 and REG_CALM_SEASTONE_01 using Cypher 5 existential subqueries.CQ4 — 5-Hop Prescriptive Stopover Inference: Traverses Ship -> Regulation -> Equipment <- Service <- Port to automatically prescribe Sabaody Archipelago (75,000 Berries, 80.0 h turnaround + coating) for Yarukiman Bubble Coating, while surfacing NO_PORT_SERVICE for Seastone Hull Plating.CQ5 — Exemption-Aware Access Bans & Tariffs: Applies Buster Call access bans (HARD_BANNED for Thousand Sunny) and Tenryuubito Tribute Tax (100,000 Berries) while honoring sovereign exemptions for Marine Battleship.CQ6 — Multi-Objective OR Cost Bridge: Aggregates weather-adjusted fuel and emissions per route, revealing that RTE_ALA_FMI_FULL (12,812.33 Cola) exceeds Thousand Sunny's 12,000.0 Cola tank (REFUEL_REQUIRED), motivating the MILP variable-speed and bunkering formulation.Automated 6-Check Graph Quality Assurance (validate_graph.py)Inspired by Deryck et al.'s separation of logical contradictions from specification incompleteness, validate_graph.py audits both hard integrity and open-world epistemic coverage:   Hard Integrity Checks (0 Errors — All PASS):V1b: Route leg-chain continuity (Leg[i].ARRIVES_AT == Leg[i+1].DEPARTS_FROM).V2: Stored Route.total_distance vs. sum(Leg.distance) (0.0 nm drift across all 4 routes, including MILP write-backs).V3: Physics & OR domain bounds (draft > 0, cruising_speed <= max_speed, exposure_ratio ∈ (0, 1], penalties >= 1.0, hard/soft tariff alignment).V6: Provenance hygiene across all 40 nodes.Documented Open-World Epistemic Gaps (4 Surfaced Transparently):V1a: 0 dangling legs (resolved after adding Enies Lobby port).V4 (3 gaps): Subsea leg LEG_SAB_FMI_01 unmapped to a WeatherZone (defaults to 1.0x), ZONE_PUNK_HAZARD_01 not yet traversed by a leg, and ZONE_PARADISE_CALM_01 intentionally hazard-free.V5 (1 gap): REG_CALM_SEASTONE_01 (Seastone Hull Plating) has no commercial port service in the graph.5. Mathematical Optimization Formulation5.1 Multi-Objective Pareto Routing (optimize_voyage.py)For each feasible path $P$ on the KG-pruned MultiDiGraph, the engine minimizes the 5-dimensional objective vector $\mathbf{f}(P) = \bigl(T(P),\, F(P),\, D(P),\, R(P),\, C(P)\bigr)$:Total Voyage Time ($T$): Sailing duration plus intermediate port turnaround and mandatory service times.Weather-Adjusted Fuel ($F$) & Co-Minimized Emissions ($E = F \cdot \epsilon_{\text{ship}}$): Scaled by leg exposure $\rho_{e,z}$ and zone fuel penalty $\alpha^{\text{fuel}}_z$.Passenger Discomfort Index ($D$): Rough-sea sailing hours weighted by $\sum_z \rho_{e,z}(\alpha^{\text{comf}}_z - 1)$.Mitigated Safety Risk ($R$): Hazard exposure discounted by active onboard equipment mitigation ($\mu \in \{0.2\text{ High},\; 0.6\text{ Partial},\; 1.0\text{ Unmitigated}\}$).Monetary Outlay ($C$, Berries): Docking fees, enabling services, and non-exempt sovereign tariffs.5.2 Exact Variable-Speed & Bunkering MILP (optimize_milp.py)Under the maritime cubic propulsion law (hourly fuel burn $\propto v^3$), fuel consumption over leg $e$ of distance $d_e$ at discrete speed $v_k \in \{10, \dots, v_{\max}\}$ scales quadratically with speed:$$F_{e,k} = r_{\text{ref}} \cdot \frac{d_e}{v_{\text{ref}}} \cdot \left(\frac{v_k}{v_{\text{ref}}}\right)^2 \cdot \left(1 + \sum_{z \in Z(e)} \rho_{e,z}(\alpha^{\text{fuel}}_z - 1)\right)$$Using binary leg-speed selection variables $x_{e,k} \in \{0,1\}$, the nonlinear propulsion curve is linearized exactly inside Google OR-Tools (SCIP/CBC), coupled with:Flow Conservation & MTZ Subtour Elimination: Supports parallel multi-corridor legs indexed by leg_id.Fuel Tank Inventory & Bunkering: Tracks continuous arrival fuel $q^{\text{arr}}_v \in [0, Q_{\max}]$, bunkered volume $b_v$, and binary stop indicator $z^{\text{ref}}_v$ (2.0 h setup overhead, 2.5 Berries/unit).Embedded Symbolic Equipment Constraints: Binary hold ($h_{v,q}$) and acquire ($a_{v,q}$) variables enforce EQ_COATING_01 acquisition at Sabaody Archipelago directly within the MILP.$\epsilon$-Constraint Pareto Frontier: Minimizes total fuel subject to parametric arrival deadlines $T \le T_{\max}$ across 8–15 steps.6. Key Experimental Results6.1 Vessel-Specific Pareto Inversion (Water 7 -> Fish-Man Island)Running the identical Knowledge Graph for two vessels produces completely different feasible networks and Pareto frontiers:VesselKG-Feasible CorridorsPareto-Optimal RoutesDominated RoutesKey InsightThousand Sunny2 (4 legs pruned)Florian (129.72 h, 7,990.1 fuel, 3.40 risk)Trade-Wind (133.61 h, 7,806.4 fuel, 0.00 risk)NoneTrade-Wind adds +3.89 h (+3.0%) to slash discomfort by 85.4% (14.70 -> 2.15) and eliminate safety risk.Marine Battleship4 (draft/rail pruned)Calm Belt (124.33 h, Min-Time)Enies Lobby (18,597.3 fuel, Min-Fuel)Trade-Wind (2.58 discomf, 0.00 risk)Florian (139.67 h, 21,915.7 fuel)Florian is Pareto-optimal for Sunny yet strictly dominated for Marine Battleship; all 3 stakeholder profiles cleanly select distinct optimal corridors.Marine Battleship (Alabasta -> FMI)0 (origin pruned)NO FEASIBLE VOYAGE—Draft violation (7.2 m > 6.5 m) detected during pre-solver KG pruning at zero OR cost.6.2 MILP Variable-Speed & Bunkering Benchmark (Thousand Sunny, Alabasta -> Fish-Man Island)Fixed 18.0 kn, No Refueling: Proven mathematically INFEASIBLE (exceeds 12,000 Cola tank).Single-Tank Slow Steaming: Recovers feasibility at 173.78 h and 11,971.08 / 12,000.0 Cola (99.76% tank utilization) via weather-adaptive speeds (18 / 17 / 14 kn), persisted to Neo4j as RTE_MILP_SUNNY_SINGLE_TANK.$\epsilon$-Constraint Pareto Frontier (151.54 h $\rightarrow$ 244.50 h):Achieves an 83.0% (5.88×) fuel and emissions reduction (23,170.76 $\rightarrow$ 3,942.36 Cola) and saves 27,926.9 Berries.Exposes the slow-steaming discomfort paradox: reducing speed across Florian Triangle cuts fuel but raises discomfort from 12.72 to 28.15 due to prolonged storm exposure, until switching to Trade-Wind (10 / 10 / 10 kn, RTE_MILP_SUNNY_ECO_COMFORT) slashes discomfort by 79.6% (5.73) and drops safety risk to 0.0.Bunkering at Water 7 (+11,171 / +3,614 Cola) activates strictly below the single-tank threshold (173.78 h).6.3 Dynamic Disruption Resilience (simulate_disruptions.py)Four live Neo4j graph mutations executed with zero solver code changes and verified clean rollback (40/40 nodes, 80/80 relationships):Operational ShockProfile A: Min-Time Single-TankProfile B: Min-Fuel EcoOperational Takeaway0. BaselineFlorian (173.78 h, 18/17/14 kn)Trade-Wind (3,942.36 Cola, 0.0 risk)Reference benchmark.1. Buster Call LiftedEnies Lobby (169.55 h, -4.23 h)Enies Lobby (3,625.67 Cola, -8.0%)Both profiles exploit newly opened corridor at +10k Berries & 12.16 risk.2. Trade-Wind TyphoonFlorian (181.18 h, +7.40 h, 16/16/14 kn)Florian (4,713.48 Cola, +19.6%)Min-Time throttles down to keep single-tank feasibility; Eco pivots off Trade-Wind.3. Sabaody Coating OutageINFEASIBLE (KG Root-Cause Trace)INFEASIBLE (KG Root-Cause Trace)Exposes Sabaody Archipelago as a hard single point of failure for EQ_COATING_01.4. Seastone Hull RetrofitCalm Belt (159.38 h, -14.40 h, 18/17/18 kn)Trade-Wind (3,942.36 Cola, 0.0%)Quantifies Seastone as a time-critical capability rather than an eco fuel-saving investment.7. Repository StructurePlaintextKnowledge Graph/
-├── .env                            # AuraDB credentials (excluded from version control)
-├── schema.cypher                   # 42 constraints & 6 range indexes (TBox)
-├── populate_nodes.cypher           # 31 provenance-tagged core nodes (ABox)
-├── populate_relationships.cypher   # 55 directed ontology-aligned edges
-├── expand_or_network.cypher        # +7 nodes & +15 edges for multi-corridor Pareto routing
-├── run_schema.py                   # Executes schema.cypher & verifies constraints/indexes
-├── run_nodes.py                    # Loads core nodes & audits counts
-├── run_relationships.py            # Loads core relationships & checks 0 isolated nodes
-├── run_expansion.py                # Applies multi-corridor OR network expansion
-├── run_competency_queries.py       # Runs CQ1–CQ6 analytical Cypher queries
-├── validate_graph.py               # 6-check QA validator (hard errors vs. epistemic gaps)
-├── optimize_voyage.py              # KG pruning + 5-objective NetworkX Pareto optimizer
-├── optimize_milp.py                # Exact OR-Tools variable-speed & bunkering MILP
-├── export_and_writeback.py         # Generates plots, CSV/JSON & derived Neo4j write-back
-├── simulate_disruptions.py         # 4-shock live Neo4j disruption simulator + rollback audit
-└── outputs/
-    ├── milp_pareto_frontier.png    # 15-point MILP time/fuel/emissions & discomfort frontier
-    ├── fleet_pareto_comparison.png # Sunny vs. Marine Battleship Pareto inversion plot
-    ├── disruption_impact_summary.png # 4-shock resilience comparison across both profiles
-    ├── milp_pareto_benchmark.csv   # Tabular MILP Pareto dataset
-    └── voyage_benchmarks.json      # Full structured benchmark archive
-8. Setup & ReproducibilityPrerequisitesPython 3.11+Neo4j AuraDB (5.27+) instance1. Install DependenciesBashpip install neo4j python-dotenv networkx ortools matplotlib
-2. Configure Environment (.env)Create a .env file in the project root:Extrait de codeNEO4J_URI=neo4j+s://<your-instance-id>.databases.neo4j.io
-NEO4J_USERNAME=neo4j
+<div align="center">
+
+# 🚢 Maritime Decision Support System
+
+**Knowledge-graph reasoning and exact optimization for passenger-cruise voyage planning**
+
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Neo4j](https://img.shields.io/badge/Neo4j-AuraDB_%7C_Cypher_5-4581C3?logo=neo4j&logoColor=white)
+![NetworkX](https://img.shields.io/badge/NetworkX-Pareto-orange)
+![OR-Tools](https://img.shields.io/badge/OR--Tools-SCIP-4285F4?logo=google&logoColor=white)
+![Poster](https://img.shields.io/badge/Scientific_Poster-%26_Figures-6A1B9A)
+
+ESSAI, University of Carthage (Tunisia)
+
+</div>
+
+---
+
+## Table of Contents
+
+1. [Overview](#1-overview)
+2. [Project Progression](#2-project-progression)
+3. [Architecture](#3-architecture)
+4. [Scientific Foundation](#4-scientific-foundation)
+5. [Knowledge Graph Ontology and Cypher 5 Logic](#5-knowledge-graph-ontology-and-cypher-5-logic)
+6. [Isomorphic Validation Testbed](#6-isomorphic-validation-testbed)
+7. [Exact MILP Formulation](#7-exact-milp-formulation-or-tools-scip)
+8. [Validation Benchmarks](#8-validation-benchmarks--live-shock-resilience)
+9. [Python Graph Generation and Poster Visualizations](#9-python-graph-generation-and-poster-visualizations)
+10. [Repository Structure and Setup](#10-repository-structure-and-setup)
+11. [Real-World Deployment Roadmap](#11-deployment-roadmap-to-real-world-cruises)
+12. [Academic Context](#12-academic-context)
+
+---
+
+## 1. Overview
+
+This decision support system plans passenger-ship voyages under regulatory, physical, environmental and service constraints. Maritime knowledge lives in a Neo4j property graph. Cypher extracts the feasible subgraph for a given vessel, NetworkX screens routes for Pareto dominance, and OR-Tools SCIP optimizes speed, routing and refueling. Python scripts turn the results into the figures of the scientific poster.
+
+## 2. Project Progression
+
+| Stage | Scope |
+| --- | --- |
+| 1 | Ontology design and TBox auditing (42 constraints) |
+| 2 | Cypher 5 feasibility pruning and 5-hop compliance inference |
+| 3 | NetworkX 5-KPI Pareto screening |
+| 4 | OR-Tools SCIP variable-speed MILP |
+| 5 | Plan write-back, live shocks and rollback |
+| 6 | Python figures and scientific poster |
+
+## 3. Architecture
+
+```mermaid
+flowchart TD
+    A[Neo4j AuraDB<br/>4-layer knowledge graph] --> B[Cypher 5<br/>feasible subgraph G_v]
+    B --> C[NetworkX<br/>5-KPI Pareto screening]
+    C --> D[OR-Tools SCIP<br/>variable-speed MILP]
+    D --> E[AuraDB write-back<br/>voyage plans]
+    E --> F[Live shocks and rollback]
+    F --> A
+    E --> G[Python visual analytics<br/>scientific poster]
+    F --> G
+```
+
+## 4. Scientific Foundation
+
+The architecture adapts the **Knowledge-Based Paradigm (KBP)** blueprint introduced for Air Traffic Control by:
+
+> M. Deryck, T. Mitsikas, S. Almpani, P. Stefaneas, P. Frangos, I. Ouranos, H. Boley & J. Vennekens, *"Aligning, Interoperating, and Co-executing Air Traffic Control Rules Across PSOA RuleML and IDP"* (KU Leuven, NTUA Athens, Hellenic Civil Aviation Authority & University of New Brunswick).
+
+| Deryck et al. (ATC) Principle | Maritime DSS Implementation | Verified Evidence |
+| --- | --- | --- |
+| Knowledge-Based Paradigm (KBP) | Decouple regulations, port depths, hazards and fleet specs in Neo4j AuraDB; extract the feasible subgraph via Cypher | 4/4 live shocks absorbed with 0 code edits |
+| Ontology vs. instance validation | Strict TBox / ABox separation audited by 42 Neo4j schema constraints | 0 blocking errors; 4 documented epistemic gaps |
+| Graph knowledge modeling | Native 4-layer property graph (9 classes, 12 relations) enabling multi-hop inference | 5-hop compliance chain injecting Sabaody (+72 h) |
+| Optimization coupling | NetworkX 5-KPI Pareto screening + OR-Tools SCIP exact variable-speed MILP | -83.0% fuel/CO₂; 173.8 h single-tank optimum |
+| Cross-engine consistency | End-to-end verification across Cypher pruning, NetworkX baseline, SCIP MILP and AuraDB write-back | 0.0 nm write-back drift; verified 40/80 rollback |
+
+> **Scope note:** Rather than re-implementing the PSOA RuleML / IDP logic engines, this project transposes Deryck et al.'s declarative architecture into a modern data-engineering and Operations Research stack (Neo4j AuraDB + Cypher 5 + NetworkX + OR-Tools SCIP) capable of solving exact cubic fuel physics and real-time graph mutations.
+
+## 5. Knowledge Graph Ontology and Cypher 5 Logic
+
+The schema is structured into **4 ontological layers, 9 classes and 12 typed relationships**. The baseline graph holds 31 core operational entities (56 core links), and 40 nodes / 80 edges once auditable voyage plans are persisted.
+
+### 5.1 Layers and Classes
+
+| Layer | Classes | Operational Role |
+| --- | --- | --- |
+| Fleet | `Ship`, `Equipment` | Draft, fuel tank capacity, speed envelope (10–28 kn), certified onboard gear |
+| Geography | `Port`, `Route`, `Leg` | Berth bathymetry (`max_draft`), dwell times, port fees, directed corridors and distances |
+| Environment | `WeatherZone`, `NavigationHazard` | Fuel/discomfort multipliers, exposure ratios ($\rho_{e,z}$), hazard severity and risk scores |
+| Governance & Ops | `Regulation`, `Service` | Active bans, sovereign transit taxes, mandatory equipment rules, technical port services |
+
+### 5.2 Typed Relationships
+
+| Semantic Family | Relationship Types | Function |
+| --- | --- | --- |
+| Navigation & Hazards (5) | `DEPARTS_FROM`, `ARRIVES_AT`, `CONTAINS_LEG`, `CROSSES`, `HAS_HAZARD` | Port-to-port connectivity, leg composition, weather exposure and hazard linkage |
+| Governance & Rules (3) | `SUBJECT_TO`, `APPLIES_TO`, `REQUIRES` | Connects vessels, ports and zones to bans, transit taxes and equipment mandates |
+| Capabilities & Services (4) | `HAS_EQUIPMENT`, `PROVIDES`, `ENABLES`, `MITIGATES` | Tracks onboard gear, finds ports providing missing equipment, reduces residual risk |
+
+### 5.3 Core Cypher 5 Logic
+
+- **Seeding and schema constraints:** creates the 4-layer graph and runs all 42 TBox integrity audits (0 blocking errors, 4 documented epistemic gaps).
+- **Pre-solver feasibility pruning:** removes incompatible transport modes (`sea_rail`), ports too shallow for the vessel (`ship.draft > port.max_draft`), active bans (Buster Call on Enies Lobby) and corridors requiring unobtainable equipment (Seastone for Calm Belt).
+- **Prescriptive 5-hop compliance inference:** finds missing mandatory equipment and the stopovers that provide it (e.g. Bubble Coating at Sabaody, +72 h).
+
+```cypher
+MATCH (s:Ship {name: $ship_name})-[:SUBJECT_TO]->(reg:Regulation)-[:REQUIRES]->(eq:Equipment)
+WHERE NOT (s)-[:HAS_EQUIPMENT]->(eq)
+OPTIONAL MATCH (eq)<-[:ENABLES]-(srv:Service)<-[:PROVIDES]-(p:Port)
+RETURN eq.name AS missing_equipment, srv.name AS service, p.name AS provider_port
+```
+
+- **Write-back, live shocks and rollback:** persists solved MILP plans into AuraDB (checking 0.0 nm distance drift), applies the 4 shock mutations in Cypher and restores the 40-node / 80-edge baseline.
+
+## 6. Isomorphic Validation Testbed
+
+*Grand Line → Real Cruise Constraints*
+
+Open maritime datasets (AIS tracks, port depth charts, weather grids, IMO regulatory PDFs) are fragmented and rarely combine bathymetry, multi-hop compliance services, active bans, transit fees and calibrated passenger discomfort in one hand-auditable benchmark. The engine is therefore validated on an **isomorphic synthetic testbed** (31 core operational entities) named after the Grand Line.
+
+> **Methodological note (structural realism vs. demonstration magnitudes):** The structure of every rule and trade-off mirrors real passenger-cruise operations. Selected values (72 h technical service, 28 kn upper speed bound, 12,000-unit tank) are calibrated to surface boundary cases (constant-speed infeasibility, slow-steaming comfort paradox). Because all parameters live as Neo4j node properties, recalibrating to empirical cruise figures (12–21 kn, LNG/fuel tonnes, 6–12 h calls) requires zero solver code changes.
+
+### One-to-One Operational Correspondence
+
+| Real Cruise Constraint | Testbed Identifier | Validation Role |
+| --- | --- | --- |
+| Medium passenger cruise ship (4.5 m draft, 12,000 tank, 10–28 kn) | Thousand Sunny | Reference vessel for multi-objective MILP, single-tank autonomy and comfort |
+| Heavy deep-draft specialized vessel (7.2 m, reinforced hull) | Marine Battleship | Draft-based port pruning (Alabasta blocked) and Pareto inversion |
+| Incompatible transport mode (coastal rail shuttle) | Puffing Tom (`sea_rail`) | Pre-solver modal pruning of non-maritime edges |
+| Certified bridge gear (navigation and low-visibility aids) | Log Pose & Fog Bank | Linked via `HAS_EQUIPMENT` / `MITIGATES` to lower residual risk |
+| Shallow-draft origin port (max 6.5 m quay depth) | Alabasta | Vessel-dependent port accessibility |
+| Bunkering and maintenance hub (6 h dwell, 15k fee) | Water 7 | Hosts the binary optional refueling decision |
+| Mandatory compliance port (+72 h, 50k service, 8 h dwell) | Sabaody (Bubble Coating) | Injected automatically via Cypher inference |
+| Strictly regulated destination (55 nm final approach) | Fish-Man Island | Enforces equipment state coupling ($h_{v,q}$) before entry |
+| Sheltered calm-sea corridor (910 nm, 1.05x fuel/comfort, risk 0.0) | Paradise Trade-Wind | Eco & Comfort route resolving the slow-steaming paradox |
+| Exposed rough/foggy shortcut (840 nm, 1.35x fuel, 1.70x discomfort, R=3.4) | Florian Triangle | Fast corridor exposing the slow-steaming discomfort paradox |
+| Extreme hazard zone requiring specialized hull (610 nm, 1.80x fuel) | Calm Belt (Sea Kings) | Pruned by default; unlocked in Shock 4 (hull retrofit) |
+| Temporary naval exclusion zone (210 + 540 nm shortcut) | Enies Lobby Waters | Blocked by active ban (Buster Call); reopened in Shock 1 |
+| Sovereign transit fee / canal toll (100,000 Berry) | Tenryuubito Tribute Tax | Financial constraint attached via `APPLIES_TO` |
+
+## 7. Exact MILP Formulation (OR-Tools SCIP)
+
+Marine propulsion fuel burn scales non-linearly (cubically) with vessel speed. Binary speed selectors $x_{e,k} \in \{0, 1\}$ over discrete speed levels $v_k \in \{10, \dots, 28\}$ kn linearize the cubic fuel law exactly on the speed grid:
+
+$$F_{e,k} = r_{\text{ref}} \cdot \left(\frac{d_e}{v_{\text{ref}}}\right) \cdot \left(\frac{v_k}{v_{\text{ref}}}\right)^2 \cdot \left[1 + \sum_{z} \rho_{e,z} \cdot \left(\alpha_z^{\text{fuel}} - 1\right)\right]$$
+
+Where:
+
+- $d_e$: distance of leg $e$ (nm)
+- $v_{\text{ref}}, r_{\text{ref}}$: reference cruising speed and fuel burn rate
+- $\rho_{e,z}$: fraction of leg $e$ crossing weather zone $z$
+- $\alpha_z^{\text{fuel}}$: fuel penalty multiplier of weather zone $z$
+
+### Hard Operational Constraints
+
+- **Flow conservation and subtour elimination:** directed network flow conservation with Miller–Tucker–Zemlin (MTZ) constraints.
+- **Fuel inventory and optional bunkering:** tank level $q_v \le 12{,}000$ along the route, with a binary refueling option at Water 7.
+- **Equipment state coupling:** binary acquisition state $h_{v,q}$ enforcing mandatory equipment (Bubble Coating at Sabaody) before entering the regulated leg to Fish-Man Island.
+- **Dwell and service accounting:** port turnaround times (6–8 h) and the mandatory compliance service (72 h).
+- **ε-constraint Pareto sweep:** hard time budget $T(x) \le T_{\max}$ swept across feasible budgets to trace the non-dominated frontier.
+
+## 8. Validation Benchmarks & Live Shock Resilience
+
+### 8.1 Reference Voyage (Alabasta → Fish-Man Island, Thousand Sunny)
+
+| Voyage Profile (leg speeds, kn) | Corridor | Distance | Duration | Fuel / CO₂ | Discomfort | Risk |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fixed 18 kn (no refuel) | Any | 1,515 nm | **Infeasible** | Exceeds 12,000 tank | — | — |
+| Sprint + refueling (27/22/23) | Florian | 1,515 nm | 151.5 h | 23,171 | 12.7 h | 3.4 |
+| Single-tank optimum (18/17/14) | Florian | 1,515 nm | 173.8 h | 11,971 (99.8%) | 16.6 h | 3.4 |
+| Eco & Comfort optimum (10/10/10) | Trade-Wind | 1,585 nm | 244.5 h | 3,942 (-83.0%) | 5.7 h (-79.6%) | 0.0 |
+
+### 8.2 Four Operational Validation Cases
+
+**Case 1: Eco-comfort trade-off and slow-steaming paradox.** Slowing down inside the exposed Florian shortcut increases passenger exposure and worsens discomfort (12.7 h → 28.2 h). Switching to the sheltered Trade-Wind detour (+70 nm) cuts fuel/CO₂ by 83.0%, reduces discomfort by 79.6% (5.7 h) and drops risk to 0.00.
+
+**Case 2: Single-tank autonomy optimization.** A constant 18 kn without bunkering is infeasible. Leg-by-leg speed optimization (18/17/14 kn) restores feasibility in 173.8 h using 11,971 of 12,000 units (99.8%).
+
+**Case 3: Heterogeneous fleet adaptation.** At 18 kn (Water 7 → Fish-Man), Trade-Wind cuts discomfort by 85.4% for +3.89 h. For the Marine Battleship (7.2 m draft, Seastone hull), Alabasta (6.5 m) is pruned and Florian becomes strictly dominated by Calm Belt (fleet-driven Pareto inversion).
+
+**Case 4: Live operational shock resilience.** 4/4 shocks, 0 code edits, 0.0 nm write-back drift and a clean 40/80 rollback.
+
+| Shock | Event | Response |
+| --- | --- | --- |
+| 1. Ban lifted | Enies Lobby reopened in Neo4j | Saves 4.2 h and 8.0% fuel |
+| 2. Typhoon / storm alert | Trade-Wind degraded | Speed modulation (16/16/14 kn, +7.4 h) or rerouting via Florian (+19.6% fuel) |
+| 3. Service port outage | Sabaody coating service disabled | Exact `INFEASIBLE` verdict with full regulatory trace; no non-compliant route returned |
+| 4. Equipment retrofit | One `HAS_EQUIPMENT` edge added (Seastone) | Calm Belt unlocked, saving 14.4 h |
+
+## 9. Python Graph Generation and Poster Visualizations
+
+The poster's analytical charts are generated reproducibly in Python from the solver and Neo4j outputs.
+
+| Figure | What it shows |
+| --- | --- |
+| Pareto frontier | Duration vs. fuel/CO₂ with the 12,000-unit threshold, contrasting sprint, single-tank and eco profiles |
+| Slow-steaming comfort paradox | Discomfort across speeds: slowing on Florian (28.2 h) vs. rerouting via Trade-Wind (5.7 h) |
+| Speed and fuel profile | SCIP speed allocation per leg and cumulative tank usage (99.8%) |
+| Live shock impact | Time, fuel and feasibility deltas for the 4 mutations, before and after rollback |
+| Knowledge graph and network | 4-layer ontology, pruned vs. feasible corridors and the compliance inference chain |
+
+## 10. Repository Structure and Setup
+
+```text
+maritime-dss/
+├── .env               # Neo4j AuraDB credentials (excluded from git)
+├── .gitignore         # Excludes .env, .venv, __pycache__
+├── requirements.txt   # Python dependencies
+├── README.md          # Project documentation
+├── cypher/            # Seed, 42 TBox audits, pruning, 5-hop, shocks and rollback
+├── python/            # Pareto screening, SCIP MILP and poster figure scripts
+└── poster/            # Exported figures and final scientific poster
+```
+
+### Prerequisites and Installation
+
+- Python 3.10+
+- An active Neo4j AuraDB (or local Neo4j 5+) instance
+
+```bash
+git clone <your-repository-url>
+cd maritime-dss
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install neo4j python-dotenv pandas numpy networkx ortools matplotlib seaborn plotly
+```
+
+### Environment Configuration
+
+Create a `.env` file at the project root:
+
+```env
+NEO4J_URI=neo4j+s://<your-instance-id>.databases.neo4j.io
+NEO4J_USER=neo4j
 NEO4J_PASSWORD=<your-password>
-3. Execute the End-to-End PipelineBash# Phase 1–2: Build TBox Schema & Populate Provenance-Tagged ABox
-python run_schema.py
-python run_nodes.py
-python run_relationships.py
+NEO4J_DATABASE=neo4j
+```
 
-# Phase 3: Execute Competency Questions & Baseline Validation
-python run_competency_queries.py
-python validate_graph.py
+> ⚠️ Never commit `.env`. Add these lines to `.gitignore`:
 
-# Phase 4: Expand Network, Run Pareto & MILP Solvers, Export & Simulate Disruptions
-python run_expansion.py
-python optimize_voyage.py
-python optimize_milp.py
-python export_and_writeback.py
-python simulate_disruptions.py
-python validate_graph.py
-9. Disclaimer & ReferenceScope Disclaimer: Following the modeling convention of Deryck et al., this repository is an experimental computational prototype designed to demonstrate Knowledge Graph and Operations Research integration for maritime decision support and is not intended for live maritime navigation.Primary Theoretical Reference:Deryck, M., Mitsikas, T., Almpani, S., Stefaneas, P., Frangos, P., Ouranos, I., Boley, H., & Vennekens, J. Aligning, Interoperating, and Co-executing Air Traffic Control Rules Across PSOA RuleML and IDP. KU Leuven, National Technical University of Athens, Hellenic Civil Aviation Authority, and University of New Brunswick.
+```gitignore
+.env
+.venv/
+__pycache__/
+*.pyc
+```
+
+### Reproducing the Pipeline and Poster Figures
+
+1. **Seed and audit:** run the Cypher 5 scripts in `cypher/` to load the 31 core entities and execute the 42 TBox checks.
+2. **Prune and optimize:** run the Python pipeline (Cypher extraction → Pareto screening → SCIP MILP and live shocks).
+3. **Generate figures:** run the plotting scripts to export the poster charts (PNG/SVG/PDF).
+
+## 11. Deployment Roadmap to Real-World Cruises
+
+Because no testbed rules are hardcoded in Python, migrating to a real Western Mediterranean itinerary (e.g. La Goulette (Tunis) → Palermo → Genoa → Marseille) requires only one-to-one Neo4j data substitution.
+
+| System Layer | Testbed Entity | Real-World Data Feed |
+| --- | --- | --- |
+| Ports & bathymetry | Alabasta (6.5 m), Water 7 (bunkering), Sabaody | UN/LOCODE and EMODnet berth depths, LNG/bunker terminals, pilotage and turnaround times |
+| Regulations & fees | Buster Call Ban, Tenryuubito Tax, Coating Mandate | IMO Med SECA (≤ 0.10% sulfur), Pelagos Sanctuary (REPCET cetacean anti-collision), NAVAREA notices, canal tolls |
+| Weather & comfort | Trade-Wind, Florian Fog, Calm Belt, Typhoon shock | Copernicus Marine / NOAA significant wave height, wind/current vectors, visibility and seasickness indices |
+
+## 12. Academic Context
+
+Developed as an Operations Research and Knowledge Graph engineering project at **ESSAI, University of Carthage (Tunisia)**.
