@@ -1,0 +1,86 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.9/standalone/umd/vis-network.min.js"></script>
+<style>
+html,body{margin:0;height:100%;background:#0B1F33;color:#F5F7FA;font:13px system-ui,sans-serif}
+#wrap{display:grid;height:100vh;gap:8px;grid-template-columns:3fr 2fr}
+#wrap.map{grid-template-columns:1fr 0;gap:0}#wrap.graph{grid-template-columns:0 1fr;gap:0}
+.panel{position:relative;border:1px solid #d6a84f66;border-radius:12px;overflow:hidden;min-width:0;background:#0f2c44}
+.title{position:absolute;z-index:1000;top:8px;left:10px;font:700 12px Georgia,serif;letter-spacing:.12em;color:#E8D9B5;background:rgba(11,31,51,.8);padding:3px 8px;border-radius:6px}
+button{position:absolute;z-index:1000;top:8px;right:8px;background:#123C56;color:#E8D9B5;border:1px solid #D6A84F;border-radius:6px;padding:3px 10px;cursor:pointer}
+#map,#graph{width:100%;height:100%}.leaflet-container{background:#082238}
+.pin .dot{display:block;width:14px;height:14px;border-radius:50%;background:#D6A84F;border:3px solid #0B1F33;box-shadow:0 0 0 2px #D6A84F;transform:translate(-50%,-50%)}
+.pin .dot.Landmark{background:#E8D9B5;box-shadow:0 0 0 2px #E8D9B5}
+.pin b{position:absolute;left:12px;top:-9px;white-space:nowrap;font:600 12px Georgia,serif;color:#F5F7FA;text-shadow:0 0 4px #0B1F33,0 0 4px #0B1F33}
+</style></head><body>
+<div id="wrap"><div class="panel"><div class="title">ONE PIECE WORLD MAP</div><button id="bm">Expand map</button><div id="map"></div></div>
+<div class="panel"><div class="title">KNOWLEDGE GRAPH</div><button id="bg">Expand graph</button><div id="graph"></div></div></div>
+<script>
+const KIND={Ship:'#6FA8DC',Port:'#D6A84F',Route:'#7BD389',Leg:'#21B6B7',Regulation:'#D9534F',WeatherZone:'#C792EA'};
+const S={hash:null,search:null,nonce:null,kinds:null,layout:'split'};
+let map,net,nodes,edges,markers={},legLines={},legMeta={},neigh={},layers={};
+const $=id=>document.getElementById(id);
+const post=(type,o)=>window.parent.postMessage(Object.assign({isStreamlitMessage:true,type},o),'*');
+const rgba=(h,a)=>{const n=parseInt(h.slice(1),16);return `rgba(${n>>16},${n>>8&255},${n&255},${a})`};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function build(d){
+  if(map){map.remove();net.destroy();} markers={};legLines={};legMeta={};neigh={};
+  map=L.map('map',{crs:L.CRS.Simple,minZoom:-2,maxZoom:2,zoomSnap:.25,attributionControl:false});
+  const b=[[0,0],[d.map.h,d.map.w]]; L.imageOverlay(d.map.uri,b).addTo(map); map.fitBounds(b);
+  layers.legs=L.layerGroup().addTo(map); layers.pass=L.layerGroup().addTo(map); layers.pts=L.layerGroup().addTo(map);
+  d.legs.forEach(l=>{legMeta[l.id]=l;
+    legLines[l.id]=L.polyline(l.path,{color:['#21B6B7','#D6A84F','#D9534F'][l.sev],weight:3,opacity:.9}).bindTooltip(esc(l.name),{sticky:true}).bindPopup(l.html).on('click',()=>select(l.id)).addTo(layers.legs);});
+  d.passages.forEach((p,i)=>{const paths=p.leg_ids.filter(id=>legMeta[id]).map(id=>legMeta[id].path);
+    L.polyline(paths,{color:p.color,weight:5+3*(d.passages.length-1-i),opacity:.9,lineCap:'round'}).bindTooltip(esc(p.name),{sticky:true}).on('click',()=>selectRoute(p.leg_ids,p.name)).addTo(layers.pass);});
+  d.places.forEach(p=>{const m=L.marker(p.ll,{icon:L.divIcon({className:'pin',html:`<i class="dot ${p.kind}"></i><b>${esc(p.name)}</b>`,iconSize:[0,0]})}).bindPopup(p.html).addTo(layers.pts);
+    if(p.kind!=='Landmark') m.on('click',()=>select(p.id)); markers[p.id]=m;});
+  nodes=new vis.DataSet(d.nodes.map(n=>({id:n.id,label:n.name,group:n.kind,title:n.tip,shape:'dot',size:['Port','Ship'].includes(n.kind)?18:13})));
+  edges=new vis.DataSet(d.edges.map((e,i)=>({id:i,from:e.src,to:e.dst,label:e.type,arrows:'to',font:{size:8,color:'#E8D9B5',strokeWidth:0},color:{color:'rgba(232,217,181,.8)'}})));
+  d.edges.forEach(e=>{(neigh[e.src]=neigh[e.src]||new Set()).add(e.dst);(neigh[e.dst]=neigh[e.dst]||new Set()).add(e.src);});
+  const groups={};for(const k in KIND)groups[k]={color:{background:KIND[k],border:'#0B1F33'},font:{color:'#F5F7FA',size:11}};
+  net=new vis.Network($('graph'),{nodes,edges},{groups,physics:{barnesHut:{gravitationalConstant:-5000,springLength:110},stabilization:{iterations:200}},interaction:{hover:true,tooltipDelay:150}});
+  net.on('click',p=>{if(p.nodes.length)select(p.nodes[0]);});
+}
+function highlight(set){
+  nodes.update(nodes.get().map(n=>{const on=!set||set.has(n.id);return{id:n.id,color:{background:on?KIND[n.group]:rgba(KIND[n.group],.22),border:on?'#0B1F33':'rgba(11,31,51,.3)'},font:{color:on?'#F5F7FA':'rgba(245,247,250,.3)'}}}));
+  edges.update(edges.get().map(e=>({id:e.id,color:{color:!set||(set.has(e.from)&&set.has(e.to))?'rgba(232,217,181,.8)':'rgba(232,217,181,.1)'}})));
+  for(const id in markers)markers[id].setOpacity(!set||set.has(id)?1:.3);
+  for(const id in legLines)legLines[id].setStyle({opacity:!set||set.has(id)?.95:.15,weight:set&&set.has(id)?6:3});
+}
+function select(id,emit=true){
+  highlight(new Set([id,...(neigh[id]||[])]));
+  if(markers[id]){markers[id].openPopup();map.panTo(markers[id].getLatLng());}
+  else if(legLines[id]){const c=legLines[id].getBounds().getCenter();legLines[id].openPopup(c);map.panTo(c);}
+  const n=nodes.get(id); if(n){net.selectNodes([id]);net.focus(id,{scale:1.1,animation:{duration:400}});}
+  if(emit)post('streamlit:setComponentValue',{value:{id,kind:n?n.group:'Place',nonce:Date.now()},dataType:'json'});
+}
+function selectRoute(ids,name,emit=true){
+  const set=new Set(ids);ids.forEach(i=>{const l=legMeta[i];if(l){set.add(l.orig);set.add(l.dest);}});highlight(set);
+  const pts=ids.flatMap(i=>legMeta[i]?legMeta[i].path:[]);if(pts.length)map.fitBounds(pts,{padding:[60,60],maxZoom:1});
+  net.fit({nodes:[...set].filter(i=>nodes.get(i)),animation:true});
+  if(emit)post('streamlit:setComponentValue',{value:{id:name,kind:'Passage',leg_ids:ids,nonce:Date.now()},dataType:'json'});
+}
+function applyKinds(k){const key=JSON.stringify(k);if(key===S.kinds)return;S.kinds=key;
+  nodes.update(nodes.get().map(n=>({id:n.id,hidden:!k.includes(n.group)})));
+  for(const id in markers){(k.includes('Port')||id.startsWith('LM_'))?layers.pts.addLayer(markers[id]):layers.pts.removeLayer(markers[id]);}
+  for(const id in legLines){k.includes('Leg')?layers.legs.addLayer(legLines[id]):layers.legs.removeLayer(legLines[id]);}}
+function doSearch(t){t=(t||'').trim().toLowerCase();if(!t){highlight(null);return;}
+  const hit=nodes.get().filter(n=>n.label&&n.label.toLowerCase().includes(t)).map(n=>n.id);
+  highlight(new Set(hit));if(hit.length===1)select(hit[0],false);}
+function layout(l){S.layout=S.layout===l?'split':l;$('wrap').className=S.layout;
+  $('bm').textContent=S.layout==='map'?'Restore':'Expand map';$('bg').textContent=S.layout==='graph'?'Restore':'Expand graph';
+  setTimeout(()=>{map.invalidateSize();net.redraw();net.fit();},150);}
+$('bm').onclick=()=>layout('map');$('bg').onclick=()=>layout('graph');
+window.addEventListener('resize',()=>{if(map)map.invalidateSize();});
+window.addEventListener('message',e=>{if(e.data&&e.data.type==='streamlit:render')render(e.data.args);});
+function render(a){
+  if(a.hash!==S.hash){S.hash=a.hash;S.kinds=null;S.search=null;build(a.data);}
+  applyKinds(a.kinds);
+  if(a.search!==S.search){S.search=a.search;doSearch(a.search);}
+  if(a.focus_nonce!==S.nonce){S.nonce=a.focus_nonce;if(a.focus_legs.length)selectRoute(a.focus_legs,a.focus_name,false);}
+  post('streamlit:setFrameHeight',{height:a.height});
+}
+post('streamlit:componentReady',{apiVersion:1});
+</script></body></html>

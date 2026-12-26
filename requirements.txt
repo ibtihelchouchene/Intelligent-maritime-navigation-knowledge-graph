@@ -1,0 +1,19 @@
+# Graph database and configuration
+neo4j>=5.20.0
+python-dotenv>=1.0.1
+
+# Data and optimization
+pandas>=2.2.0
+numpy>=1.26.0
+networkx>=3.3
+ortools>=9.10
+
+# Charts and figures
+matplotlib>=3.8.0
+seaborn>=0.13.0
+plotly>=5.22.0
+pillow>=10.0.0
+pyvis>=0.3.2          # kept from the original project; the dashboard itself does not import it
+
+# Dashboard
+streamlit>=1.50

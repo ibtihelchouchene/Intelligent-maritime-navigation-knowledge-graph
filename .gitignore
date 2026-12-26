@@ -1,0 +1,24 @@
+
+# Secrets: never commit these
+.env
+*.env
+!.env.example
+python/.env
+.streamlit/secrets.toml
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+# Dashboard files that are local to your machine
+python/assets/grand_line_map.*
+python/assets/port_positions.json
+python/assets/brand/*
+!python/assets/brand/README.txt
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
