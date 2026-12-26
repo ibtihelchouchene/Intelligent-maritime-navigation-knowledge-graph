@@ -54,6 +54,7 @@ adds three things on top of the original modules, without editing them:
 .
 ├── README.md
 ├── requirements.txt
+├── Dashboarddemo.mp4
 ├── .gitignore
 ├── .streamlit/config.toml        dashboard theme
 ├── cypher/                       schema, node, relationship and expansion scripts
